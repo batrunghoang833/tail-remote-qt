@@ -162,7 +162,8 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
 
         store = HostStore(this)
         api = TailRemoteApi(this, store)
-        rtcBridge = LocalRtcBridgeServer(this)
+        val engineHtmlBytes = assets.open("engine.html").use { it.readBytes() }
+        rtcBridge = LocalRtcBridgeServer(engineHtmlBytes, this)
 
         val settings = store.settings
         activeMaxBitrateMbps = settings.effectiveMaxBitrateMbps()
