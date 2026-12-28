@@ -21,34 +21,50 @@ cp "${EXE_PATH}" "${DIST_DIR}/tailremote-qt.exe"
 cp "${ROOT_DIR}/README.md" "${DIST_DIR}/README.md"
 cp "${ROOT_DIR}/LICENSE" "${DIST_DIR}/LICENSE"
 
-# Run windeployqt for Qt6 under CLANGARM64
-WINDEPLOYQT="$(command -v windeployqt-qt6 || command -v windeployqt6 || find "${PREFIX}/bin" -maxdepth 1 -name '*windeployqt*.exe' | head -n1)"
+echo "==> Running windeployqt for CLANGARM64..."
+WINDEPLOYQT="$(command -v windeployqt-qt6 || command -v windeployqt6 || ls "${PREFIX}"/bin/*windeployqt*.exe 2>/dev/null | head -n1 || true)"
 if [[ -n "${WINDEPLOYQT}" ]]; then
     "${WINDEPLOYQT}" --release --no-opengl-sw --dir "${DIST_DIR}" "${DIST_DIR}/tailremote-qt.exe" || true
 fi
 
-# Ensure QtWebEngineProcess.exe and Chromium resources/locales are bundled cleanly
-WEBPROC="$(find "${PREFIX}" -name 'QtWebEngineProcess.exe' 2>/dev/null | head -n1 || true)"
-if [[ -n "${WEBPROC}" ]]; then
-    cp -f "${WEBPROC}" "${DIST_DIR}/QtWebEngineProcess.exe"
-else
+echo "==> Locating QtWebEngineProcess.exe and Chromium resources..."
+WEBPROC=""
+for cand in \
+    "${PREFIX}/share/qt6/bin/QtWebEngineProcess.exe" \
+    "${PREFIX}/lib/qt6/bin/QtWebEngineProcess.exe" \
+    "${PREFIX}/bin/QtWebEngineProcess.exe"; do
+    if [[ -f "${cand}" ]]; then
+        WEBPROC="${cand}"
+        break
+    fi
+done
+if [[ -z "${WEBPROC}" ]]; then
+    WEBPROC="$(find "${PREFIX}/share" "${PREFIX}/lib" "${PREFIX}/bin" -maxdepth 4 -name 'QtWebEngineProcess.exe' 2>/dev/null | head -n1 || true)"
+fi
+if [[ -z "${WEBPROC}" ]]; then
     echo "Error: QtWebEngineProcess.exe not found under ${PREFIX}" >&2
     exit 1
 fi
+cp -f "${WEBPROC}" "${DIST_DIR}/QtWebEngineProcess.exe"
 
-RES_DIR="$(find "${PREFIX}" -type f -name 'icudtl.dat' -exec dirname {} \; 2>/dev/null | head -n1 || true)"
+RES_DIR=""
+for cand in "${PREFIX}/share/qt6/resources" "${PREFIX}/resources"; do
+    if [[ -f "${cand}/icudtl.dat" ]]; then
+        RES_DIR="${cand}"
+        break
+    fi
+done
 if [[ -n "${RES_DIR}" ]]; then
     mkdir -p "${DIST_DIR}/resources"
     cp -f "${RES_DIR}"/* "${DIST_DIR}/resources/" || true
 fi
 
-LOC_DIR="$(find "${PREFIX}" -type d -name 'qtwebengine_locales' 2>/dev/null | head -n1 || true)"
-if [[ -n "${LOC_DIR}" ]]; then
+LOC_DIR="${PREFIX}/share/qt6/translations/qtwebengine_locales"
+if [[ -d "${LOC_DIR}" ]]; then
     mkdir -p "${DIST_DIR}/translations/qtwebengine_locales"
     cp -f "${LOC_DIR}"/* "${DIST_DIR}/translations/qtwebengine_locales/" || true
 fi
 
-# Ensure essential Qt plugins are present
 for plug in platforms styles imageformats iconengines tls networkinformation; do
     SRC_PLUG="${PREFIX}/share/qt6/plugins/${plug}"
     if [[ -d "${SRC_PLUG}" ]]; then
@@ -67,28 +83,42 @@ Translations = translations
 Data = .
 EOF
 
-# Walk transitive DLL dependencies in /clangarm64/bin until fixed point
-copy_missing_deps() {
-    local copied=0
-    while IFS= read -r bin; do
-        while IFS= read -r dll_path; do
-            local base
-            base="$(basename "${dll_path}")"
-            if [[ -f "${dll_path}" && ! -f "${DIST_DIR}/${base}" ]]; then
-                cp -f "${dll_path}" "${DIST_DIR}/${base}"
-                copied=1
-            fi
-        done < <(ldd "${bin}" 2>/dev/null | grep -oE "${PREFIX}/bin/[^[:space:]]+\.dll" || true)
-    done < <(find "${DIST_DIR}" -type f \( -name '*.exe' -o -name '*.dll' \))
-    return ${copied}
+echo "==> Collecting transitive DLLs via static PE import inspection..."
+SEEN_FILE="${WORK_DIR}/seen.txt"
+touch "${SEEN_FILE}"
+QUEUE_FILE="${WORK_DIR}/queue.txt"
+find "${DIST_DIR}" -type f \( -name '*.exe' -o -name '*.dll' \) > "${QUEUE_FILE}"
+
+list_pe_imports() {
+    local target="$1"
+    if command -v llvm-readobj >/dev/null 2>&1; then
+        llvm-readobj --coff-imports "${target}" 2>/dev/null | sed -n 's/^[[:space:]]*Name:[[:space:]]*//p' | tr -d '\r'
+    elif command -v objdump >/dev/null 2>&1; then
+        objdump -p "${target}" 2>/dev/null | sed -n 's/^[[:space:]]*DLL Name:[[:space:]]*//p' | tr -d '\r'
+    else
+        ldd "${target}" 2>/dev/null | grep -oE "${PREFIX}/bin/[^[:space:]]+\.dll" | xargs -r -n1 basename
+    fi
 }
 
-for _ in 1 2 3 4 5; do
-    if copy_missing_deps; then
-        break
-    fi
+while [[ -s "${QUEUE_FILE}" ]]; do
+    NEXT_QUEUE="${WORK_DIR}/next_queue.txt"
+    : > "${NEXT_QUEUE}"
+    while IFS= read -r bin; do
+        grep -qxF "${bin}" "${SEEN_FILE}" && continue
+        echo "${bin}" >> "${SEEN_FILE}"
+        while IFS= read -r dll_name; do
+            [[ -z "${dll_name}" ]] && continue
+            src_dll="${PREFIX}/bin/${dll_name}"
+            if [[ -f "${src_dll}" && ! -f "${DIST_DIR}/${dll_name}" ]]; then
+                cp -f "${src_dll}" "${DIST_DIR}/${dll_name}"
+                echo "${DIST_DIR}/${dll_name}" >> "${NEXT_QUEUE}"
+            fi
+        done < <(list_pe_imports "${bin}")
+    done < "${QUEUE_FILE}"
+    mv "${NEXT_QUEUE}" "${QUEUE_FILE}"
 done
 
+echo "==> Creating ZIP archive ${OUT_ZIP}..."
 mkdir -p "$(dirname "${OUT_ZIP}")"
 rm -f "${OUT_ZIP}"
 if command -v zip >/dev/null 2>&1; then

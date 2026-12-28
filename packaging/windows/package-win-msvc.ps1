@@ -1,10 +1,15 @@
 param(
     [Parameter(Mandatory=$true)][string]$BuildDir,
     [Parameter(Mandatory=$true)][string]$OutZip,
-    [Parameter(Mandatory=$true)][string]$QtRootDir
+    [string]$QtRootDir = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($QtRootDir)) {
+    if ($env:QT_ROOT_DIR) { $QtRootDir = $env:QT_ROOT_DIR }
+    elseif ($env:Qt6_DIR) { $QtRootDir = $env:Qt6_DIR }
+}
 
 $ExeCandidates = @(
     (Join-Path $BuildDir "tailremote-qt.exe"),

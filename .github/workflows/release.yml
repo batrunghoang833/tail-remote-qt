@@ -35,15 +35,17 @@ jobs:
       - name: Configure & Build
         shell: pwsh
         run: |
+          $qtPrefix = if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR } else { $env:Qt6_DIR }
           cmake -S . -B build-win-x64 -G "Ninja" `
             -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_PREFIX_PATH="$env:Qt6_DIR"
+            -DCMAKE_PREFIX_PATH="$qtPrefix"
           cmake --build build-win-x64 --parallel
 
       - name: Run Protocol Self-Tests
         shell: pwsh
         run: |
-          $env:PATH = "$env:Qt6_DIR\bin;$env:PATH"
+          $qtPrefix = if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR } else { $env:Qt6_DIR }
+          if ($qtPrefix) { $env:PATH = "$qtPrefix\bin;$env:PATH" }
           ctest --test-dir build-win-x64 --output-on-failure
 
       - name: Package Windows 11 x64 ZIP
@@ -51,8 +53,9 @@ jobs:
         run: |
           $tagVer = "1.0"
           if ($env:GITHUB_REF -match '^refs/tags/v(.+)$') { $tagVer = $Matches[1] }
+          $qtPrefix = if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR } else { $env:Qt6_DIR }
           $outZip = Join-Path (Get-Location) "dist\TailRemote-Qt-v$tagVer-windows-x64.zip"
-          & .\packaging\windows\package-win-msvc.ps1 -BuildDir "build-win-x64" -OutZip $outZip -QtRootDir $env:Qt6_DIR
+          & .\packaging\windows\package-win-msvc.ps1 -BuildDir "build-win-x64" -OutZip $outZip -QtRootDir $qtPrefix
 
       - name: Upload Windows x64 artifact
         uses: actions/upload-artifact@v4
