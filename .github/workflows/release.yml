@@ -1,0 +1,209 @@
+name: Build & Release TailRemote Qt
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-x64:
+    name: Windows 11 x64
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt 6.8.2 (MSVC x64)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.2'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2022_64'
+          modules: 'qtwebsockets qtwebengine qtwebchannel qtpositioning'
+          cache: true
+
+      - name: Configure & Build
+        shell: pwsh
+        run: |
+          cmake -S . -B build-win-x64 -G "Ninja" `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_PREFIX_PATH="$env:Qt6_DIR"
+          cmake --build build-win-x64 --parallel
+
+      - name: Run Protocol Self-Tests
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:Qt6_DIR\bin;$env:PATH"
+          ctest --test-dir build-win-x64 --output-on-failure
+
+      - name: Package Windows 11 x64 ZIP
+        shell: pwsh
+        run: |
+          $tagVer = "1.0"
+          if ($env:GITHUB_REF -match '^refs/tags/v(.+)$') { $tagVer = $Matches[1] }
+          $outZip = Join-Path (Get-Location) "dist\TailRemote-Qt-v$tagVer-windows-x64.zip"
+          & .\packaging\windows\package-win-msvc.ps1 -BuildDir "build-win-x64" -OutZip $outZip -QtRootDir $env:Qt6_DIR
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist/*.zip
+
+  build-windows-arm64:
+    name: Windows 11 ARM64
+    runs-on: windows-11-arm
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 (CLANGARM64 + Qt6 WebEngine)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: true
+          install: >-
+            zip
+            mingw-w64-clang-aarch64-toolchain
+            mingw-w64-clang-aarch64-cmake
+            mingw-w64-clang-aarch64-ninja
+            mingw-w64-clang-aarch64-qt6-base
+            mingw-w64-clang-aarch64-qt6-tools
+            mingw-w64-clang-aarch64-qt6-svg
+            mingw-w64-clang-aarch64-qt6-websockets
+            mingw-w64-clang-aarch64-qt6-webengine
+
+      - name: Configure & Build
+        run: |
+          cmake -S . -B build-win-arm64 -G "Ninja" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-win-arm64 --parallel
+
+      - name: Run Protocol Self-Tests
+        run: |
+          ctest --test-dir build-win-arm64 --output-on-failure
+
+      - name: Package Windows 11 ARM64 ZIP
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then TAG_VER="1.0"; fi
+          bash packaging/windows/package-win-msys2-arm64.sh build-win-arm64 "dist/TailRemote-Qt-v${TAG_VER}-windows-arm64.zip"
+
+      - name: Upload Windows ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-arm64
+          path: dist/*.zip
+
+  build-linux:
+    name: Linux (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x64
+            runner: ubuntu-24.04
+          - label: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Qt6 & Wayland build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libwayland-dev \
+            libwayland-bin \
+            wayland-protocols \
+            qt6-base-dev \
+            qt6-base-private-dev \
+            qt6-websockets-dev \
+            qt6-webengine-dev \
+            qt6-declarative-dev \
+            qt6-svg-dev \
+            libgl1-mesa-dev \
+            libx11-dev \
+            libxkbcommon-dev \
+            dpkg-dev \
+            libfuse2t64 \
+            file \
+            wget
+
+      - name: Configure & Build
+        run: |
+          cmake -S . -B build-linux -G "Ninja" -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-linux --parallel
+
+      - name: Run Protocol Self-Tests
+        run: |
+          ctest --test-dir build-linux --output-on-failure
+
+      - name: Package Linux tar.gz, deb & AppImage
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then TAG_VER="1.0"; fi
+          export TAG_VER
+          export BUILD_APPIMAGE=1
+          bash packaging/linux/package-linux.sh build-linux dist
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.label }}
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.AppImage
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows-x64, build-windows-arm64, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "TailRemote Qt ${{ github.ref_name }}"
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## TailRemote Qt ${{ github.ref_name }}
+
+            Native C++20 / Qt6 client for **TailRemote** inspired by Moonlight-Qt & Sunshine.
+
+            ### Downloads
+            - **Windows 11 x64 (`win11-x64`)**: `TailRemote-Qt-v*-windows-x64.zip` — extract and run `tailremote-qt.exe`
+            - **Windows 11 ARM64 (`win11-arm64`)**: `TailRemote-Qt-v*-windows-arm64.zip` — native ARM64 build for Snapdragon / Copilot+ PCs
+            - **Linux x64 (`linux-x64`)**: `.AppImage` (portable), `.deb` (Debian/Ubuntu), `.tar.gz` (Arch/distro-native Qt6)
+            - **Linux ARM64 (`linux-arm64`)**: `.AppImage` (portable), `.deb` (Ubuntu/Raspberry Pi/Armbian ARM64), `.tar.gz`
+          files: |
+            release-assets/*

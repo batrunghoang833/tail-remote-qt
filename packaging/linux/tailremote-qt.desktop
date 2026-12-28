@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TailRemote Qt
+GenericName=Remote Desktop Client
+Comment=Native low-latency TailRemote client with Moonlight-style shortcut capture
+Exec=tailremote-qt %u
+Icon=tailremote-qt
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupWMClass=tailremote-qt

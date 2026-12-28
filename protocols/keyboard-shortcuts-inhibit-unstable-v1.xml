@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="keyboard_shortcuts_inhibit_unstable_v1">
+  <interface name="zwp_keyboard_shortcuts_inhibit_manager_v1" version="1">
+    <enum name="error">
+      <entry name="already_inhibited" value="0"/>
+    </enum>
+    <request name="destroy" type="destructor"/>
+    <request name="inhibit_shortcuts">
+      <arg name="id" type="new_id" interface="zwp_keyboard_shortcuts_inhibitor_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="seat" type="object" interface="wl_seat"/>
+    </request>
+  </interface>
+
+  <interface name="zwp_keyboard_shortcuts_inhibitor_v1" version="1">
+    <request name="destroy" type="destructor"/>
+    <event name="active"/>
+    <event name="inactive"/>
+  </interface>
+</protocol>

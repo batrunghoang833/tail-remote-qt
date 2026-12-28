@@ -1,0 +1,10 @@
+build/
+build-*/
+dist/
+*.AppImage
+*.deb
+*.tar.gz
+*.zip
+.DS_Store
+Thumbs.db
+CMakeUserPresets.json
