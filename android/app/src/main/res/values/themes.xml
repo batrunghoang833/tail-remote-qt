@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.TailRemoteQt" parent="Theme.MaterialComponents.NoActionBar">
+        <item name="colorPrimary">@color/tr_primary</item>
+        <item name="colorPrimaryVariant">@color/tr_primary_hover</item>
+        <item name="colorOnPrimary">@color/tr_text</item>
+        <item name="colorSecondary">@color/tr_primary</item>
+        <item name="android:windowBackground">@color/tr_bg</item>
+        <item name="android:statusBarColor">@color/tr_bg</item>
+        <item name="android:navigationBarColor">@color/tr_bg</item>
+        <item name="android:textColor">@color/tr_text</item>
+    </style>
+</resources>

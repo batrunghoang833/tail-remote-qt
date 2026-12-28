@@ -40,12 +40,24 @@
 
 ## Biên dịch & Đóng gói Đa Nền Tảng (Release v1.0)
 
-Dự án hỗ trợ đóng gói tự động qua GitHub Actions (`.github/workflows/release.yml`) khi đẩy tag `v1.0` (hoặc `v*`) cho 4 nền tảng:
+Dự án hỗ trợ đóng gói tự động qua GitHub Actions (`.github/workflows/release.yml`) khi đẩy tag `v1.0` (hoặc `v*`) cho 5 nền tảng:
 
-- **Windows 11 x64 (`win11-x64`)**: `TailRemote-Qt-v1.0-windows-x64.zip` (MSVC + Qt6 WebEngine + `WH_KEYBOARD_LL` & `ClipCursor`)
-- **Windows 11 ARM64 (`win11-arm64`)**: `TailRemote-Qt-v1.0-windows-arm64.zip` (MSYS2 `CLANGARM64` native ARM64 + Qt6 WebEngine)
+- **Windows 11 x64 (`win11-x64`)**: `TailRemote-Qt-v*-windows-x64.zip` (MSVC + Qt6 WebEngine + `WH_KEYBOARD_LL` & `ClipCursor`)
+- **Windows 11 ARM64 (`win11-arm64`)**: `TailRemote-Qt-v*-windows-arm64.zip` (MSYS2 `CLANGARM64` native ARM64 + Qt6 WebEngine)
 - **Linux x64 (`linux-x64`)**: `.AppImage` (portable), `.deb` (Ubuntu/Debian), `.tar.gz` (Arch/CachyOS/distro-native Qt6)
 - **Linux ARM64 (`linux-arm64`)**: `.AppImage` (portable), `.deb` (Ubuntu/Armbian/RPi ARM64), `.tar.gz`
+- **Android 8.0+ (`android`)**: `TailRemote-Qt-v*-android.apk` — Ứng dụng Android native (Trackpad mượt 2 ngón cuộn/chuột phải, Direct Touch, bắt chuột ngoài Pointer Capture API 26+, bàn phím rời evdev scanCode, gõ Tiếng Việt qua IME, đồng bộ Clipboard/File & Log lỗi)
+
+### Biên dịch bản Android APK
+
+Yêu cầu JDK 17 + Android SDK (API 35) + Gradle 8.9:
+
+```bash
+gradle --project-dir android testDebugUnitTest
+gradle --project-dir android assembleRelease
+```
+
+> Lưu ý ký APK trên GitHub Actions: Nếu chưa cấu hình các GitHub Secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`), workflow sẽ tự động ký `app-release.apk` bằng debug keystore tạm thời để bạn cài trực tiếp ngay lên điện thoại; khi cập nhật bản CI sau mà không có keystore cố định, hãy gỡ bản cũ trước hoặc thêm keystore secret vào GitHub Repo.
 
 ### Biên dịch thủ công trên Linux
 

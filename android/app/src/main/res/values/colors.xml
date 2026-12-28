@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tr_bg">#0A0D14</color>
+    <color name="tr_surface">#121826</color>
+    <color name="tr_surface_alt">#182032</color>
+    <color name="tr_border">#25324B</color>
+    <color name="tr_primary">#2563EB</color>
+    <color name="tr_primary_hover">#3B82F6</color>
+    <color name="tr_text">#F8FAFC</color>
+    <color name="tr_muted">#94A3B8</color>
+    <color name="tr_success">#22C55E</color>
+    <color name="tr_warn">#F59E0B</color>
+    <color name="tr_danger">#EF4444</color>
+</resources>
