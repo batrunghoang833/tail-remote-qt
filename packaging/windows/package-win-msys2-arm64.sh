@@ -48,15 +48,21 @@ fi
 cp -f "${WEBPROC}" "${DIST_DIR}/QtWebEngineProcess.exe"
 
 RES_DIR=""
-for cand in "${PREFIX}/share/qt6/resources" "${PREFIX}/resources"; do
-    if [[ -f "${cand}/icudtl.dat" ]]; then
+for cand in "${PREFIX}/share/qt6/resources" "${PREFIX}/resources" "${PREFIX}/lib/qt6/resources"; do
+    if [[ -f "${cand}/qtwebengine_resources.pak" || -f "${cand}/icudtl.dat" ]]; then
         RES_DIR="${cand}"
         break
     fi
 done
+if [[ -z "${RES_DIR}" ]]; then
+    RES_DIR="$(find "${PREFIX}" -maxdepth 5 -type f -name 'qtwebengine_resources.pak' -exec dirname {} \; 2>/dev/null | head -n1 || true)"
+fi
 if [[ -n "${RES_DIR}" ]]; then
     mkdir -p "${DIST_DIR}/resources"
     cp -f "${RES_DIR}"/* "${DIST_DIR}/resources/" || true
+    echo "==> Copied WebEngine resources from ${RES_DIR}: $(ls -1 "${DIST_DIR}/resources" | wc -l) files"
+else
+    echo "Warning: WebEngine resources directory not found under ${PREFIX}" >&2
 fi
 
 LOC_DIR="${PREFIX}/share/qt6/translations/qtwebengine_locales"
@@ -120,12 +126,13 @@ done
 
 echo "==> Creating ZIP archive ${OUT_ZIP}..."
 mkdir -p "$(dirname "${OUT_ZIP}")"
-rm -f "${OUT_ZIP}"
+OUT_ZIP_ABS="$(cd "$(dirname "${OUT_ZIP}")" && pwd)/$(basename "${OUT_ZIP}")"
+rm -f "${OUT_ZIP_ABS}"
 if command -v zip >/dev/null 2>&1; then
-    (cd "${DIST_DIR}" && zip -rq "${OUT_ZIP}" .)
+    (cd "${DIST_DIR}" && zip -rq "${OUT_ZIP_ABS}" .)
 else
     WIN_DIST="$(cygpath -w "${DIST_DIR}")"
-    WIN_OUT="$(cygpath -w "${OUT_ZIP}")"
+    WIN_OUT="$(cygpath -w "${OUT_ZIP_ABS}")"
     /c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command "Compress-Archive -Path '${WIN_DIST}\\*' -DestinationPath '${WIN_OUT}' -CompressionLevel Optimal"
 fi
-echo "Created ${OUT_ZIP}"
+echo "Created ${OUT_ZIP_ABS}"
