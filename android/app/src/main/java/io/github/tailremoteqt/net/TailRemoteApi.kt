@@ -250,15 +250,20 @@ class TailRemoteApi(
 
                 val stream = if (status in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
                 val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                val trimmedRaw = raw.trim()
                 val obj = try {
-                    if (raw.trim().startsWith("{")) JSONObject(raw) else JSONObject()
-                } catch (_: Throwable) {
+                    if (trimmedRaw.startsWith("{")) JSONObject(trimmedRaw) else JSONObject()
+                } catch (parseErr: Throwable) {
+                    DiagnosticLogger.error("NET", "Malformed JSON from $method $baseUrl$path (HTTP $status): ${parseErr.message}")
                     JSONObject()
                 }
 
                 val elapsed = System.currentTimeMillis() - start
                 if (status in 200..299) {
-                    if (!path.endsWith("/stats")) {
+                    if (!trimmedRaw.startsWith("{")) {
+                        val ct = conn.contentType ?: "unknown"
+                        DiagnosticLogger.warn("NET", "$method $baseUrl$path returned HTTP $status non-JSON (Content-Type=$ct): ${trimmedRaw.take(120)}")
+                    } else if (!path.endsWith("/stats")) {
                         DiagnosticLogger.info("NET", "$method $baseUrl$path -> HTTP $status ($elapsed ms)")
                     }
                     mainHandler.post { cb?.invoke(true, obj, ApiError()) }

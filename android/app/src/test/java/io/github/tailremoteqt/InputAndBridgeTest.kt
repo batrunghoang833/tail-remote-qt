@@ -6,16 +6,13 @@ import io.github.tailremoteqt.input.AndroidEvdevKeyMap
 import io.github.tailremoteqt.input.TailRemoteProtocol
 import io.github.tailremoteqt.input.VideoCoordMapper
 import io.github.tailremoteqt.net.HostStore
-import io.github.tailremoteqt.rtc.LocalRtcBridgeServer
-import org.junit.Assert.assertArrayEquals
+import io.github.tailremoteqt.rtc.WebRtcBridge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 
 class InputAndBridgeTest {
 
@@ -40,7 +37,6 @@ class InputAndBridgeTest {
 
     @Test
     fun testVideoCoordMapperFitAndStretch() {
-        // 1920x1080 stream fitted inside portrait 1080x2400 -> black bars top/bottom
         val outOutside = VideoCoordMapper.mapViewportPoint(
             540.0, 50.0, 1080, 2400, 1920, 1080, 3.0, "fit", clampOutside = false,
         )
@@ -82,17 +78,8 @@ class InputAndBridgeTest {
     }
 
     @Test
-    fun testRfc6455WebSocketHandshakeAndFraming() {
-        // Standard RFC 6455 section 1.3 handshake vector
-        assertEquals("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", LocalRtcBridgeServer.computeWsAccept("dGhlIHNhbXBsZSBub25jZQ=="))
-
-        val payload300 = ByteArray(300) { (it % 251).toByte() }
-        val baos = ByteArrayOutputStream()
-        LocalRtcBridgeServer.writeUnmaskedWsFrame(baos, 0x2, payload300)
-        val frame = LocalRtcBridgeServer.readNextWsFrame(ByteArrayInputStream(baos.toByteArray()))
-        assertNotNull(frame)
-        assertTrue(frame!!.fin)
-        assertEquals(0x2, frame.opcode)
-        assertArrayEquals(payload300, frame.payload)
+    fun testHttpsWebViewAssetEngineUrl() {
+        assertTrue(WebRtcBridge.ENGINE_URL.startsWith("https://"))
+        assertTrue(WebRtcBridge.ENGINE_URL.endsWith("/assets/engine.html"))
     }
 }

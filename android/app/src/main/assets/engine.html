@@ -24,12 +24,9 @@
 <video id="screen" autoplay playsinline></video>
 <script>
 (() => {
-  const params = new URLSearchParams(location.search);
-  const token = params.get("token") || "";
-  const wsPort = params.get("ws") || "";
   const video = document.getElementById("screen");
+  const nativeBridge = window.AndroidRtcBridge || null;
 
-  let ws = null;
   let pc = null;
   let inputCh = null;
   let mouseCh = null;
@@ -56,22 +53,59 @@
   ];
 
   function sendEvent(obj) {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(obj));
+    try {
+      nativeBridge?.postEventJson(JSON.stringify(obj));
+    } catch (e) {
+      console.error("sendEvent error", e);
     }
   }
 
+  function diag(level, msg) {
+    sendEvent({ event: "diagLog", level, msg });
+  }
+
+  function bytesToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let bin = "";
+    const chunk = 8192;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function base64ToUint8(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function withTimeout(promise, ms, fallbackVal) {
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => {
+        if (fallbackVal !== undefined) resolve(fallbackVal);
+        else reject(new Error(`Timeout after ${ms}ms`));
+      }, ms);
+      promise.then(
+        (v) => { clearTimeout(t); resolve(v); },
+        (err) => { clearTimeout(t); if (fallbackVal !== undefined) resolve(fallbackVal); else reject(err); }
+      );
+    });
+  }
+
   window.addEventListener("error", (ev) => {
-    sendEvent({ event: "diagLog", level: "error", msg: `Uncaught JS error: ${ev.message} (${ev.filename}:${ev.lineno})` });
+    diag("error", `Uncaught JS error: ${ev.message} (${ev.filename}:${ev.lineno})`);
   });
   window.addEventListener("unhandledrejection", (ev) => {
-    sendEvent({ event: "diagLog", level: "error", msg: `Unhandled promise rejection: ${String(ev.reason?.message || ev.reason)}` });
+    diag("error", `Unhandled promise rejection: ${String(ev.reason?.message || ev.reason)}`);
   });
 
   async function collectIceSummary(peer) {
     if (!peer) return "";
     try {
-      const stats = await peer.getStats();
+      const stats = await withTimeout(peer.getStats(), 600, null);
+      if (!stats) return "";
       const locals = new Set();
       const remotes = new Set();
       let rxBytes = 0, decFrames = 0;
@@ -204,16 +238,20 @@
     if (!hasHevcCap) return false;
     if (!navigator.mediaCapabilities?.decodingInfo) return true;
     try {
-      const info = await navigator.mediaCapabilities.decodingInfo({
-        type: "webrtc",
-        video: {
-          contentType: "video/H265;profile-id=1;tx-mode=SRST;level-id=123",
-          width: Math.min(w, 1920),
-          height: Math.min(h, 1080),
-          framerate: Math.min(fps, 60),
-          bitrate: 15000000
-        }
-      });
+      const info = await withTimeout(
+        navigator.mediaCapabilities.decodingInfo({
+          type: "webrtc",
+          video: {
+            contentType: "video/H265;profile-id=1;tx-mode=SRST;level-id=123",
+            width: Math.min(w, 1920),
+            height: Math.min(h, 1080),
+            framerate: Math.min(fps, 60),
+            bitrate: 15000000
+          }
+        }),
+        450,
+        null
+      );
       return !!(info && info.supported && info.smooth);
     } catch {
       return false;
@@ -342,6 +380,11 @@
   async function handleCreateOffer(msg) {
     cleanupSession();
 
+    if (typeof RTCPeerConnection !== "function") {
+      sendEvent({ event: "error", context: "WebRTC Offer", error: "RTCPeerConnection unavailable in WebView" });
+      return;
+    }
+
     const w = Math.max(2, 2 * Math.floor((msg.pixelWidth || 1920) / 2));
     const h = Math.max(2, 2 * Math.floor((msg.pixelHeight || 1080) / 2));
     const fps = msg.fps || 60;
@@ -349,15 +392,21 @@
     hostSupportsH264 = hostCodecs.length === 0 || hostCodecs.includes("H264");
     activeCodecPref = msg.codec || "auto";
 
+    diag("info", `createOffer: ${w}x${h}@${fps}, codecPref=${activeCodecPref}, hostCodecs=[${hostCodecs.join(",")}]`);
+
     pc = new RTCPeerConnection({ iceServers: [] });
     inputCh = pc.createDataChannel("input");
     inputCh.binaryType = "arraybuffer";
     mouseCh = pc.createDataChannel("mouse", { ordered: false, maxRetransmits: 0 });
     mouseCh.binaryType = "arraybuffer";
 
+    inputCh.onopen = () => diag("info", "DataChannel 'input' open");
+    mouseCh.onopen = () => diag("info", "DataChannel 'mouse' open");
     inputCh.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
-        if (ws && ws.readyState === WebSocket.OPEN) ws.send(ev.data);
+        if (ev.data.byteLength > 0) {
+          nativeBridge?.postHostBinaryBase64(bytesToBase64(ev.data));
+        }
       } else if (typeof ev.data === "string") {
         sendEvent({ event: "hostText", text: ev.data });
       }
@@ -365,13 +414,15 @@
 
     mediaStream = new MediaStream();
     pc.ontrack = ({ track, receiver }) => {
+      diag("info", `ontrack kind=${track.kind}`);
       mediaStream.addTrack(track);
       if (track.kind === "video") {
         videoReceiver = receiver;
         applyPlayoutDelay(0);
         video.srcObject = mediaStream;
         video.muted = mutedPref;
-        video.play().catch(() => {
+        video.play().catch((err) => {
+          diag("warn", `video.play() unmuted failed (${err?.message}), retrying muted`);
           video.muted = true;
           video.play().catch(() => {});
         });
@@ -382,8 +433,8 @@
       if (!pc) return;
       const st = pc.connectionState || "";
       const ice = pc.iceConnectionState || "";
-      const diag = (st === "failed" || st === "disconnected" || ice === "failed") ? await collectIceSummary(pc) : "";
-      sendEvent({ event: "connState", conn: st, ice: ice, diag: diag });
+      const diagStr = (st === "failed" || st === "disconnected" || ice === "failed") ? await collectIceSummary(pc) : "";
+      sendEvent({ event: "connState", conn: st, ice: ice, diag: diagStr });
       if (st === "connected") {
         startTelemetryAndJitterTuning();
       }
@@ -392,8 +443,15 @@
       if (!pc) return;
       const st = pc.connectionState || "";
       const ice = pc.iceConnectionState || "";
-      const diag = (ice === "failed" || ice === "disconnected") ? await collectIceSummary(pc) : "";
-      sendEvent({ event: "connState", conn: st, ice: ice, diag: diag });
+      const diagStr = (ice === "failed" || ice === "disconnected") ? await collectIceSummary(pc) : "";
+      sendEvent({ event: "connState", conn: st, ice: ice, diag: diagStr });
+    };
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate) {
+        diag("info", `local ICE candidate: ${ev.candidate.type || "?"}/${ev.candidate.protocol || "?"} ${ev.candidate.address || ""}`);
+      } else {
+        diag("info", "ICE gathering complete");
+      }
     };
 
     const videoTransceiver = pc.addTransceiver("video", { direction: "recvonly" });
@@ -423,12 +481,12 @@
       pc.addTransceiver("audio", { direction: "recvonly" });
     }
 
-    const rawOffer = await pc.createOffer();
+    const rawOffer = await withTimeout(pc.createOffer(), 5000);
     const upgraded = upgradeVideoSdpLevels(rawOffer.sdp, w, h, fps);
     try {
-      await pc.setLocalDescription({ type: "offer", sdp: upgraded.sdp });
+      await withTimeout(pc.setLocalDescription({ type: "offer", sdp: upgraded.sdp }), 3000);
     } catch {
-      await pc.setLocalDescription(rawOffer);
+      await withTimeout(pc.setLocalDescription(rawOffer), 3000);
     }
 
     sendEvent({
@@ -439,54 +497,45 @@
     });
   }
 
-  function connectBridge() {
-    ws = new WebSocket(`ws://127.0.0.1:${wsPort}/?token=${encodeURIComponent(token)}`);
-    ws.binaryType = "arraybuffer";
-
-    ws.onmessage = async (ev) => {
-      if (ev.data instanceof ArrayBuffer) {
-        if (ev.data.byteLength < 2) return;
-        const view = new Uint8Array(ev.data);
-        const chan = view[0];
-        const payload = ev.data.slice(1);
-        if (chan === 0 && mouseCh && mouseCh.readyState === "open") {
-          if ((mouseCh.bufferedAmount || 0) <= 64) {
-            mouseCh.send(payload);
-          }
-        } else if (inputCh && inputCh.readyState === "open") {
-          inputCh.send(payload);
+  window.__trBin = (chan, b64) => {
+    try {
+      const payload = base64ToUint8(b64).buffer;
+      if (chan === 0 && mouseCh && mouseCh.readyState === "open") {
+        if ((mouseCh.bufferedAmount || 0) <= 64) {
+          mouseCh.send(payload);
         }
-        return;
+      } else if (inputCh && inputCh.readyState === "open") {
+        inputCh.send(payload);
       }
+    } catch {}
+  };
 
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.cmd === "createOffer") {
-          await handleCreateOffer(msg);
-        } else if (msg.cmd === "setAnswer" && pc) {
-          await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
-        } else if (msg.cmd === "sendControlText") {
-          if (inputCh && inputCh.readyState === "open") inputCh.send(msg.text);
-        } else if (msg.cmd === "setMuted") {
-          mutedPref = !!msg.muted;
-          video.muted = mutedPref;
-          if (!mutedPref && video.paused && video.srcObject) video.play().catch(() => {});
-        } else if (msg.cmd === "setScaleMode") {
-          setScale(msg.mode);
-        } else if (msg.cmd === "closeSession") {
-          cleanupSession();
-        }
-      } catch (err) {
-        sendEvent({ event: "error", context: "WebRTC Engine", error: String(err?.message || err) });
+  window.__trCmd = async (jsonStr) => {
+    try {
+      const msg = JSON.parse(jsonStr);
+      if (msg.cmd === "createOffer") {
+        await handleCreateOffer(msg);
+      } else if (msg.cmd === "setAnswer" && pc) {
+        diag("info", `Applying remote SDP answer (${(msg.sdp || "").length} bytes)`);
+        await pc.setRemoteDescription({ type: "answer", sdp: msg.sdp });
+      } else if (msg.cmd === "sendControlText") {
+        if (inputCh && inputCh.readyState === "open") inputCh.send(msg.text);
+      } else if (msg.cmd === "setMuted") {
+        mutedPref = !!msg.muted;
+        video.muted = mutedPref;
+        if (!mutedPref && video.paused && video.srcObject) video.play().catch(() => {});
+      } else if (msg.cmd === "setScaleMode") {
+        setScale(msg.mode);
+      } else if (msg.cmd === "closeSession") {
+        cleanupSession();
       }
-    };
+    } catch (err) {
+      sendEvent({ event: "error", context: "WebRTC Engine", error: String(err?.message || err) });
+    }
+  };
 
-    ws.onclose = () => {
-      setTimeout(connectBridge, 300);
-    };
-  }
-
-  connectBridge();
+  diag("info", `engine.html loaded (origin=${location.origin}, secure=${window.isSecureContext}, rtc=${typeof RTCPeerConnection})`);
+  nativeBridge?.onJsEngineReady();
 })();
 </script>
 </body>

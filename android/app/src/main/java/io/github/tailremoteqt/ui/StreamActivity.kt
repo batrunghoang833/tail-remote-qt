@@ -22,7 +22,11 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -51,10 +55,10 @@ import io.github.tailremoteqt.net.OfferParams
 import io.github.tailremoteqt.net.RemoteDisplayInfo
 import io.github.tailremoteqt.net.TailRemoteApi
 import io.github.tailremoteqt.rtc.ClientRtcStats
-import io.github.tailremoteqt.rtc.LocalRtcBridgeServer
+import io.github.tailremoteqt.rtc.WebRtcBridge
 import java.util.UUID
 
-class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener, RemoteInputOverlayView.InputSink {
+class StreamActivity : AppCompatActivity(), WebRtcBridge.BridgeListener, RemoteInputOverlayView.InputSink {
 
     companion object {
         const val EXTRA_HOST_URL = "host_url"
@@ -65,7 +69,7 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
 
     private lateinit var store: HostStore
     private lateinit var api: TailRemoteApi
-    private lateinit var rtcBridge: LocalRtcBridgeServer
+    private lateinit var rtcBridge: WebRtcBridge
 
     private lateinit var webView: WebView
     private lateinit var overlayView: RemoteInputOverlayView
@@ -102,6 +106,8 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
     private var reconnectRunnable: Runnable? = null
     private var hideToolbarRunnable: Runnable? = null
     private var hideToastRunnable: Runnable? = null
+    private var stageWatchdogRunnable: Runnable? = null
+    private var currentStageLabel: String = "init"
 
     private var baseUrl = ""
     private var hostName = ""
@@ -162,8 +168,7 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
 
         store = HostStore(this)
         api = TailRemoteApi(this, store)
-        val engineHtmlBytes = assets.open("engine.html").use { it.readBytes() }
-        rtcBridge = LocalRtcBridgeServer(engineHtmlBytes, this)
+        rtcBridge = WebRtcBridge(this, this)
 
         val settings = store.settings
         activeMaxBitrateMbps = settings.effectiveMaxBitrateMbps()
@@ -173,8 +178,8 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
         buildStreamUi()
         applySettingsToOverlay()
 
-        rtcBridge.start()
-        webView.loadUrl(rtcBridge.enginePageUrl())
+        rtcBridge.attachWebView(webView)
+        webView.loadUrl(WebRtcBridge.ENGINE_URL)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -216,7 +221,28 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                    return rtcBridge.assetLoader.shouldInterceptRequest(request.url)
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    DiagnosticLogger.info("WEBVIEW", "Loading engine page: $url")
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    DiagnosticLogger.info("WEBVIEW", "Finished loading engine page: $url")
+                }
+
+                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                    DiagnosticLogger.error("WEBVIEW", "WebView load error (${request?.url}): ${error?.errorCode} ${error?.description}")
+                }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    DiagnosticLogger.error("WEBVIEW", "WebView renderer gone (didCrash=${detail?.didCrash()})")
+                    return true
+                }
+            }
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
                     val lvl = cm.messageLevel()
@@ -428,6 +454,9 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
             gravity = Gravity.CENTER
             setPadding(0, dp(6), 0, dp(12))
         }
+        val connBtnsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
         val connBtns = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -448,9 +477,10 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
                 if (i > 0) leftMargin = dp(6)
             })
         }
+        connBtnsScroll.addView(connBtns)
         connectingCard.addView(connectingTitle)
         connectingCard.addView(connectingSub)
-        connectingCard.addView(connBtns)
+        connectingCard.addView(connBtnsScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(connectingCard, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.CENTER
             leftMargin = dp(20)
@@ -801,15 +831,35 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
         showToast("Đã gõ ${txt.length} ký tự sang PC", false, 2400)
     }
 
+    private fun scheduleStageWatchdog(hintMsg: String, delayMs: Long = 8000L) {
+        cancelStageWatchdog()
+        val gen = generation
+        val r = Runnable {
+            if (!active || gen != generation || connectingCard.visibility != View.VISIBLE) return@Runnable
+            DiagnosticLogger.warn("WATCHDOG", "Connection taking >${delayMs}ms at stage='$currentStageLabel' ($hintMsg)")
+            showConnectingCard("Kết nối hơi chậm ($currentStageLabel)…", "$hintMsg\nBạn có thể bấm Copy Log Lỗi để xem chi tiết.", true)
+        }
+        stageWatchdogRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun cancelStageWatchdog() {
+        stageWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        stageWatchdogRunnable = null
+    }
+
     private fun connectAndFetchStatus(forceSwitch: Boolean) {
         if (!active) return
         val gen = generation
         forceSwitchDirection = forceSwitch
+        currentStageLabel = "fetch_status"
         showConnectingCard("Đang kết nối tới $hostName…", baseUrl, false)
+        scheduleStageWatchdog("Đang đợi phản hồi /api/status từ $baseUrl", 8000L)
 
         api.fetchStatus(baseUrl, 6000) { ok, st, err ->
             if (!active || gen != generation) return@fetchStatus
             if (!ok || st == null) {
+                cancelStageWatchdog()
                 if (err.authRequired) {
                     if (savedToken.isNotEmpty()) {
                         val tok = savedToken
@@ -833,22 +883,34 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
             }
 
             hostStatus = st
+            DiagnosticLogger.setSessionContext(baseUrl, st.platform, "status_ok")
+            DiagnosticLogger.info(
+                "SESSION",
+                "Host status parsed: name='${st.name}', platform='${st.platform}', displays=${st.displays.size}, codecs=${st.codecs}, locked=${st.sessionLocked}, sameDevice=${st.sameDevice}, virtualDisplays=${st.virtualDisplays}",
+            )
             store.updateHostRuntimeStatus(baseUrl, st.name, st.platform, true, true, st.connections)
 
             if (st.sameDevice) {
+                cancelStageWatchdog()
+                DiagnosticLogger.warn("SESSION", "Blocked by sameDevice=true")
                 showConnectingCard("Không thể tự điều khiển chính thiết bị này", "", true)
                 return@fetchStatus
             }
             if (st.sessionLocked) {
+                cancelStageWatchdog()
+                DiagnosticLogger.info("SESSION", "Host session is locked (canUnlock=${st.canUnlock})")
                 if (st.canUnlock) promptUnlockPassword(false)
                 else showConnectingCard("Máy chủ đang bị khóa màn hình", "Hãy mở khóa trên PC rồi bấm Thử lại.", true)
                 return@fetchStatus
             }
             if (st.displays.isEmpty()) {
                 if (st.virtualDisplays) {
+                    DiagnosticLogger.info("SESSION", "Host displays empty, requesting virtual display")
                     createVirtualDisplayForDevice()
                     return@fetchStatus
                 }
+                cancelStageWatchdog()
+                DiagnosticLogger.warn("SESSION", "Host returned 0 displays and virtualDisplays=false")
                 showConnectingCard("Máy chủ không có màn hình hoạt động", "", true)
                 return@fetchStatus
             }
@@ -881,7 +943,13 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
         val targetFps = minOf(s.fps, maxOf(s.fps, hostCap))
 
         overlayView.setVideoDimensions(display.pixelWidth, display.pixelHeight)
+        currentStageLabel = "creating_offer"
+        DiagnosticLogger.info(
+            "RTC",
+            "Requesting offer -> display='${display.name}' (${display.id}), ${display.pixelWidth}x${display.pixelHeight}@$targetFps, codec=$effCodec, engineReady=${rtcBridge.isEngineReady()}",
+        )
         showConnectingCard("Đang thiết lập P2P WebRTC…", "${display.name} (${display.pixelWidth}×${display.pixelHeight})", false)
+        scheduleStageWatchdog("Đang tạo WebRTC Offer trên engine", 8000L)
 
         rtcBridge.requestOffer(
             codecPref = effCodec,
@@ -896,7 +964,14 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
 
     // ---- BridgeListener callbacks ----
 
-    override fun onEngineReady() {}
+    override fun onEngineReady() {
+        DiagnosticLogger.info("SESSION", "WebRTC engine bridge ready (stage=$currentStageLabel)")
+    }
+
+    override fun onEngineError(context: String, error: String) {
+        cancelStageWatchdog()
+        showConnectingCard("Lỗi WebRTC ($context)", error, true)
+    }
 
     override fun onOfferCreated(sdp: String, preferredCodec: String, hevcLevel: Int) {
         if (!active) return
@@ -904,6 +979,9 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
         val disp = currentDisplay ?: return
         val s = store.settings
         val effCodec = codecOverride.ifEmpty { s.codec }
+
+        currentStageLabel = "sending_offer"
+        scheduleStageWatchdog("Đang gửi WebRTC Offer tới $hostName", 10000L)
 
         val offer = OfferParams(
             sdp = sdp,
@@ -925,6 +1003,7 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
         api.sendOffer(baseUrl, offer) { ok, resp, err ->
             if (!active || gen != generation) return@sendOffer
             if (!ok || resp == null) {
+                cancelStageWatchdog()
                 when {
                     err.authRequired -> promptAuthToken(false)
                     err.code == "session-locked" -> promptUnlockPassword(false)
@@ -934,6 +1013,9 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
                 return@sendOffer
             }
             sessionId = resp.sessionId
+            currentStageLabel = "ice_connecting"
+            DiagnosticLogger.info("RTC", "Received SDP Answer (sessionId=${resp.sessionId}, len=${resp.answerSdp.length}), applying remote description")
+            scheduleStageWatchdog("Đã trao đổi SDP, đang chờ WebRTC ICE & Video frame đầu tiên", 10000L)
             rtcBridge.setRemoteAnswer(resp.answerSdp)
             startHostStatsPolling()
         }
@@ -943,10 +1025,12 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
         if (!active) return
         DiagnosticLogger.setSessionContext(baseUrl, hostStatus?.platform, "conn=$connState,ice=$iceState")
         if (connState == "connected") {
+            currentStageLabel = "connected_waiting_frame"
             reconnectAttempt = 0
             reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
             reconnectRunnable = null
         } else if (connState == "failed" || (connState == "disconnected" && iceState == "failed")) {
+            cancelStageWatchdog()
             if (reconnectAttempt < 5) {
                 val delayMs = 300L * (1 shl reconnectAttempt)
                 reconnectAttempt++
@@ -963,6 +1047,9 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
 
     override fun onFirstFrameRendered(width: Int, height: Int) {
         if (!active) return
+        cancelStageWatchdog()
+        currentStageLabel = "streaming"
+        DiagnosticLogger.setSessionContext(baseUrl, hostStatus?.platform, "streaming_${width}x$height")
         overlayView.setVideoDimensions(width, height)
         connectingCard.visibility = View.GONE
         revealToolbarTemporarily(2800)
@@ -1239,6 +1326,7 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
         if (!active && isFinishing) return
         active = false
         generation++
+        cancelStageWatchdog()
         hostStatsRunnable?.let { mainHandler.removeCallbacks(it) }
         reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
         cancelAutoHideToolbar()
@@ -1266,6 +1354,7 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
     override fun onDestroy() {
         active = false
         generation++
+        cancelStageWatchdog()
         hostStatsRunnable?.let { mainHandler.removeCallbacks(it) }
         reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
         cancelAutoHideToolbar()
@@ -1274,7 +1363,7 @@ class StreamActivity : AppCompatActivity(), LocalRtcBridgeServer.BridgeListener,
             api.deleteSession(baseUrl, sessionId)
             sessionId = ""
         }
-        rtcBridge.stop()
+        rtcBridge.detachWebView()
         try {
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.destroy()
