@@ -17,7 +17,9 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
-#include <linux/input-event-codes.h>
+#if defined(Q_OS_LINUX)
+#  include <linux/input-event-codes.h>
+#endif
 
 static void testBinaryInputEncoders() {
     // 1. Mouse Move (10 bytes)
@@ -154,6 +156,7 @@ static void testHostBinaryDecoders() {
 }
 
 static void testEvdevScancodesAndMoonlightChords() {
+#if defined(Q_OS_LINUX)
     // Linux XKB native scancode = evdev + 8
     assert(EvdevKeyMap::xkbScanCodeToDomCode(KEY_ESC + 8) == QByteArrayLiteral("Escape"));
     assert(EvdevKeyMap::xkbScanCodeToDomCode(KEY_LEFTMETA + 8) == QByteArrayLiteral("MetaLeft"));
@@ -161,6 +164,7 @@ static void testEvdevScancodesAndMoonlightChords() {
     assert(EvdevKeyMap::xkbScanCodeToDomCode(KEY_TAB + 8) == QByteArrayLiteral("Tab"));
     assert(EvdevKeyMap::xkbScanCodeToDomCode(KEY_W + 8) == QByteArrayLiteral("KeyW"));
     assert(EvdevKeyMap::xkbScanCodeToDomCode(KEY_F11 + 8) == QByteArrayLiteral("F11"));
+#endif
     assert(EvdevKeyMap::applyCtrlSuperSwap(QByteArrayLiteral("ControlLeft"), true) == QByteArrayLiteral("MetaLeft"));
     assert(EvdevKeyMap::applyCtrlSuperSwap(QByteArrayLiteral("MetaRight"), true) == QByteArrayLiteral("ControlRight"));
 
@@ -200,11 +204,19 @@ static void testEvdevScancodesAndMoonlightChords() {
 
     qApp->installEventFilter(&filter);
 
+#if defined(Q_OS_LINUX)
+    const quint32 scCtrl = KEY_LEFTCTRL + 8, scAlt = KEY_LEFTALT + 8, scShift = KEY_LEFTSHIFT + 8, scW = KEY_W + 8, scZ = KEY_Z + 8;
+    const quint32 vkCtrl = 0, vkAlt = 0, vkShift = 0, vkW = 0, vkZ = 0;
+#else
+    const quint32 scCtrl = 0x1D, scAlt = 0x38, scShift = 0x2A, scW = 0x11, scZ = 0x2C;
+    const quint32 vkCtrl = 0xA2, vkAlt = 0xA4, vkShift = 0xA0, vkW = 'W', vkZ = 'Z';
+#endif
+
     // Send Ctrl+W -> should be forwarded to remote as ControlLeft down + KeyW down (NOT swallowed locally!)
-    QKeyEvent ctrlDown(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier, KEY_LEFTCTRL + 8, 0, 0);
-    QKeyEvent wDown(QEvent::KeyPress, Qt::Key_W, Qt::ControlModifier, KEY_W + 8, 0, 0);
-    QKeyEvent wUp(QEvent::KeyRelease, Qt::Key_W, Qt::ControlModifier, KEY_W + 8, 0, 0);
-    QKeyEvent ctrlUp(QEvent::KeyRelease, Qt::Key_Control, Qt::NoModifier, KEY_LEFTCTRL + 8, 0, 0);
+    QKeyEvent ctrlDown(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier, scCtrl, vkCtrl, 0);
+    QKeyEvent wDown(QEvent::KeyPress, Qt::Key_W, Qt::ControlModifier, scW, vkW, 0);
+    QKeyEvent wUp(QEvent::KeyRelease, Qt::Key_W, Qt::ControlModifier, scW, vkW, 0);
+    QKeyEvent ctrlUp(QEvent::KeyRelease, Qt::Key_Control, Qt::NoModifier, scCtrl, vkCtrl, 0);
     QApplication::sendEvent(&dummyViewport, &ctrlDown);
     QApplication::sendEvent(&dummyViewport, &wDown);
     QApplication::sendEvent(&dummyViewport, &wUp);
@@ -216,10 +228,10 @@ static void testEvdevScancodesAndMoonlightChords() {
 
     // Now press Ctrl + Alt + Shift + Z -> should release held remote modifiers and trigger ToggleGrab!
     sentPackets.clear();
-    QKeyEvent cDown(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier, KEY_LEFTCTRL + 8, 0, 0);
-    QKeyEvent aDown(QEvent::KeyPress, Qt::Key_Alt, Qt::ControlModifier | Qt::AltModifier, KEY_LEFTALT + 8, 0, 0);
-    QKeyEvent sDown(QEvent::KeyPress, Qt::Key_Shift, Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier, KEY_LEFTSHIFT + 8, 0, 0);
-    QKeyEvent zDown(QEvent::KeyPress, Qt::Key_Z, Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier, KEY_Z + 8, 0, 0);
+    QKeyEvent cDown(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier, scCtrl, vkCtrl, 0);
+    QKeyEvent aDown(QEvent::KeyPress, Qt::Key_Alt, Qt::ControlModifier | Qt::AltModifier, scAlt, vkAlt, 0);
+    QKeyEvent sDown(QEvent::KeyPress, Qt::Key_Shift, Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier, scShift, vkShift, 0);
+    QKeyEvent zDown(QEvent::KeyPress, Qt::Key_Z, Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier, scZ, vkZ, 0);
     QApplication::sendEvent(&dummyViewport, &cDown);
     QApplication::sendEvent(&dummyViewport, &aDown);
     QApplication::sendEvent(&dummyViewport, &sDown);
